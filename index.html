@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <title>Saturno – Point Cloud controllato dalla mano</title>
+
+  <style>
+    body {
+      margin: 0;
+      overflow: hidden;
+      background: black;
+      color: white;
+      font-family: system-ui, sans-serif;
+    }
+
+    #info {
+      position: fixed;
+      top: 10px;
+      left: 10px;
+      background: rgba(0,0,0,0.6);
+      padding: 10px;
+      border-radius: 8px;
+      font-size: 14px;
+    }
+
+    video {
+      display: none;
+    }
+  </style>
+
+  <!-- THREE.JS -->
+  <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+
+  <!-- MEDIAPIPE -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+</head>
+
+<body>
+  <div id="info">
+    🪐 Saturno – controllo con la mano<br>
+    👉 Avvicina/allontana pollice e indice per zoom<br>
+    ✋ Muovi la mano per ruotare
+  </div>
+
+  <video id="video" autoplay playsinline></video>
+
+  <script>
+    /* ============================
+       SCENA THREE.JS
+    ============================ */
+
+    const scene = new THREE.Scene();
+
+    const camera = new THREE.PerspectiveCamera(
+      60,
+      window.innerWidth / window.innerHeight,
+      0.1,
+      1000
+    );
+    camera.position.z = 120;
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    document.body.appendChild(renderer.domElement);
+
+    window.addEventListener("resize", () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    /* ============================
+       SATURNO – POINT CLOUD
+    ============================ */
+
+    const planetGroup = new THREE.Group();
+    scene.add(planetGroup);
+
+    // --- Pianeta (sfera di punti)
+    function createPlanet(radius, count) {
+      const positions = [];
+
+      for (let i = 0; i < count; i++) {
+        const u = Math.random();
+        const v = Math.random();
+        const theta = 2 * Math.PI * u;
+        const phi = Math.acos(2 * v - 1);
+
+        const x = radius * Math.sin(phi) * Math.cos(theta);
+        const y = radius * Math.sin(phi) * Math.sin(theta);
+        const z = radius * Math.cos(phi);
+
+        positions.push(x, y, z);
+      }
+
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute(
+        "position",
+        new THREE.Float32BufferAttribute(positions, 3)
+      );
+
+      const material = new THREE.PointsMaterial({
+        color: 0xf5deb3,
+        size: 0.9
+      });
+
+      return new THREE.Points(geometry, material);
+    }
+
+    // --- Anelli
+    function createRings(inner, outer, count) {
+      const positions = [];
+
+      for (let i = 0; i < count; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const radius = inner + Math.random() * (outer - inner);
+
+        const x = radius * Math.cos(angle);
+        const y = (Math.random() - 0.5) * 1.5;
+        const z = radius * Math.sin(angle);
+
+        positions.push(x, y, z);
+      }
+
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute(
+        "position",
+        new THREE.Float32BufferAttribute(positions, 3)
+      );
+
+      const material = new THREE.PointsMaterial({
+        color: 0xd2b48c,
+        size: 0.7
+      });
+
+      return new THREE.Points(geometry, material);
+    }
+
+    const planet = createPlanet(30, 35000);
+    const rings = createRings(38, 65, 25000);
+    rings.rotation.x = Math.PI / 2;
+
+    planetGroup.add(planet);
+    planetGroup.add(rings);
+
+    /* ============================
+       MEDIAPIPE HANDS
+    ============================ */
+
+    const videoElement = document.getElementById("video");
+
+    let targetScale = 1;
+    let targetRotX = 0;
+    let targetRotY = 0;
+
+    const hands = new Hands({
+      locateFile: file =>
+        `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+    });
+
+    hands.setOptions({
+      maxNumHands: 1,
+      modelComplexity: 1,
+      minDetectionConfidence: 0.7,
+      minTrackingConfidence: 0.7
+    });
+
+    hands.onResults(results => {
+      if (!results.multiHandLandmarks.length) return;
+
+      const lm = results.multiHandLandmarks[0];
+
+      // Pollice (4) – Indice (8)
+      const dx = lm[4].x - lm[8].x;
+      const dy = lm[4].y - lm[8].y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+
+      // Zoom
+      targetScale = THREE.MathUtils.clamp(dist * 4, 0.6, 2.5);
+
+      // Rotazione
+      targetRotY = (lm[0].x - 0.5) * Math.PI;
+      targetRotX = (lm[0].y - 0.5) * Math.PI;
+    });
+
+    const cameraMP = new Camera(videoElement, {
+      onFrame: async () => {
+        await hands.send({ image: videoElement });
+      },
+      width: 640,
+      height: 480
+    });
+    cameraMP.start();
+
+    /* ============================
+       ANIMAZIONE
+    ============================ */
+
+    function animate() {
+      requestAnimationFrame(animate);
+
+      planetGroup.scale.lerp(
+        new THREE.Vector3(targetScale, targetScale, targetScale),
+        0.1
+      );
+
+      planetGroup.rotation.x += (targetRotX - planetGroup.rotation.x) * 0.08;
+      planetGroup.rotation.y += (targetRotY - planetGroup.rotation.y) * 0.08;
+
+      planetGroup.rotation.y += 0.0015; // rotazione autonoma
+
+      renderer.render(scene, camera);
+    }
+
+    animate();
+  </script>
+</body>
+</html>
